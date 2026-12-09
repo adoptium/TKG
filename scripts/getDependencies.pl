@@ -945,7 +945,9 @@ sub authConfig {
 	$cred =~ s/\r/\\r/g;
 	print $fh "user = \"$cred\"\n";
 	close $fh;
-	return ("-K $fname", $fname);
+	my $quotedName = $fname;
+ 	$quotedName =~ s/'/'"'"'/g;
+ 	return ("-K '$quotedName'", $fname);
 }
 
 sub downloadFile {
