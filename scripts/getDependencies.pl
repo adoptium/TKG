@@ -29,14 +29,12 @@ my $path;
 my $task = "default";
 my $dependencyList = "all";
 my $testDependencyUrl = "";
-my $customizedSdkUrl = "";
 my $curlOpts = "";
 
 GetOptions ("path=s" => \$path,
 			"task=s" => \$task,
 			"dependencyList=s" => \$dependencyList,
 			"testDependencyUrl=s" => \$testDependencyUrl,
-			"customizedSdkUrl=s" => \$customizedSdkUrl,
 			"curlOpts=s" => \$curlOpts)
 	or die("Error in command line arguments\n");
 
@@ -86,15 +84,15 @@ if (! -d $path) {
 # define directory path separator
 my $sep = File::Spec->catfile('', '');
 $testDependencyUrl = $ENV{'TEST_DEPENDENCY_URL'} if ($testDependencyUrl eq '' && defined($ENV{'TEST_DEPENDENCY_URL'}));
-$customizedSdkUrl = $ENV{'CUSTOMIZED_SDK_URL'} if ($customizedSdkUrl eq '' && defined($ENV{'CUSTOMIZED_SDK_URL'}));
-
-# Credentials for the customized SDK host (set by Jenkins withCredentials).
-# They are only sent to URLs on the same host as $customizedSdkUrl.
+# Credentials (set by Jenkins withCredentials) are only sent to the test dependency
+# server, and only when Jenkins asked for it via USE_CREDENTIAL_FOR_TEST_DEPENDENCY.
 my $sdkUser = $ENV{'USERNAME'} // '';
 my $sdkPass = $ENV{'PASSWORD'} // '';
-my $sdkHost = '';
-if ($sdkUser ne '' && $sdkPass ne '' && $customizedSdkUrl =~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i) {
-	$sdkHost = lc($1);
+my $credHost = '';
+if (($ENV{'USE_CREDENTIAL_FOR_TEST_DEPENDENCY'} // '') eq 'true'
+		&& $sdkUser ne '' && $sdkPass ne ''
+		&& $testDependencyUrl =~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i) {
+	$credHost = lc($1);
 }
 
 print "--------------------------------------------\n";
@@ -933,12 +931,12 @@ sub getShaFromFile {
 }
 
 # Returns a curl option string "-K <file>" holding --user for $url when it is on the
-# customized SDK host, plus the temp file handle (must stay in scope until curl exits).
+# test dependency host, plus the temp file name (removed after the download).
 # The credentials go in a 0600 temp file rather than on the command line so they are
 # not visible in the process list, and are never added to $curlOpts or printed.
 sub authConfig {
 	my ( $url ) = @_;
-	return ('', undef) if ($sdkHost eq '' || $url !~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i || lc($1) ne $sdkHost);
+	return ('', undef) if ($credHost eq '' || $url !~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i || lc($1) ne $credHost);
 	my ($fh, $fname) = tempfile(TMPDIR => 1, UNLINK => 1);
 	chmod 0600, $fname;
 	my $cred = "$sdkUser:$sdkPass";
@@ -953,6 +951,8 @@ sub downloadFile {
 	print "downloading $url\n";
 	my $output;
 	my ($authOpt, $authFile) = authConfig($url);
+	my ($urlHost) = $url =~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i;
+	print "auth: " . ($authOpt ne '' ? "yes" : "no") . " (host " . ($urlHost // 'unknown') . ")\n";
 
 	# Delete existing file in case it is tagged incorrectly which curl would then honour..
 	if (-e $filename) {
