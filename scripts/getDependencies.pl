@@ -941,6 +941,8 @@ sub authConfig {
 	chmod 0600, $fname;
 	my $cred = "$sdkUser:$sdkPass";
 	$cred =~ s/([\\"])/\\$1/g;
+	$cred =~ s/\n/\\n/g;
+	$cred =~ s/\r/\\r/g;
 	print $fh "user = \"$cred\"\n";
 	close $fh;
 	return ("-K $fname", $fname);
