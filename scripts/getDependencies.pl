@@ -21,6 +21,7 @@ use Getopt::Long;
 use File::Copy;
 use File::Spec;
 use File::Path qw(make_path);
+use File::Temp qw(tempfile);
 
 # define test src root path
 my $path;
@@ -83,6 +84,16 @@ if (! -d $path) {
 # define directory path separator
 my $sep = File::Spec->catfile('', '');
 $testDependencyUrl = $ENV{'TEST_DEPENDENCY_URL'} if ($testDependencyUrl eq '' && defined($ENV{'TEST_DEPENDENCY_URL'}));
+# Credentials (set by Jenkins withCredentials) are only sent to the test dependency
+# server, and only when Jenkins asked for it via USE_CREDENTIAL_FOR_TEST_DEPENDENCY.
+my $sdkUser = $ENV{'USERNAME'} // '';
+my $sdkPass = $ENV{'PASSWORD'} // '';
+my $credHost = '';
+if (($ENV{'USE_CREDENTIAL_FOR_TEST_DEPENDENCY'} // '') eq 'true'
+		&& $sdkUser ne '' && $sdkPass ne ''
+		&& $testDependencyUrl =~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i) {
+	$credHost = lc($1);
+}
 
 print "--------------------------------------------\n";
 print "path is set to $path\n";
@@ -919,10 +930,33 @@ sub getShaFromFile {
 	return $sha;
 }
 
+# Returns a curl option string "-K <file>" holding --user for $url when it is on the
+# test dependency host, plus the temp file name (removed after the download).
+# The credentials go in a 0600 temp file rather than on the command line so they are
+# not visible in the process list, and are never added to $curlOpts or printed.
+sub authConfig {
+	my ( $url ) = @_;
+	return ('', undef) if ($credHost eq '' || $url !~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i || lc($1) ne $credHost);
+	my ($fh, $fname) = tempfile(TMPDIR => 1, UNLINK => 1);
+	chmod 0600, $fname;
+	my $cred = "$sdkUser:$sdkPass";
+	$cred =~ s/([\\"])/\\$1/g;
+	$cred =~ s/\n/\\n/g;
+	$cred =~ s/\r/\\r/g;
+	print $fh "user = \"$cred\"\n";
+	close $fh;
+	my $quotedName = $fname;
+ 	$quotedName =~ s/'/'"'"'/g;
+ 	return ("-K '$quotedName'", $fname);
+}
+
 sub downloadFile {
 	my ( $url, $filename ) = @_;
 	print "downloading $url\n";
 	my $output;
+	my ($authOpt, $authFile) = authConfig($url);
+	my ($urlHost) = $url =~ m{^https?://(?:[^/@]*@)?([^/:?#]+)}i;
+	print "auth: " . ($authOpt ne '' ? "yes" : "no") . " (host " . ($urlHost // 'unknown') . ")\n";
 
 	# Delete existing file in case it is tagged incorrectly which curl would then honour..
 	if (-e $filename) {
@@ -937,15 +971,17 @@ sub downloadFile {
 		# .txt SHA files are in ISO8859-1
 		# note _ENCODE_FILE_NEW flag is set for zos
 		if ('.txt' eq substr $filename, -length('.txt')) {
-			$output = qx{_ENCODE_FILE_NEW=ISO8859-1 $curlBin $curlOpts -o $filename $url 2>&1};
+			$output = qx{_ENCODE_FILE_NEW=ISO8859-1 $curlBin $curlOpts $authOpt -o $filename $url 2>&1};
 		} elsif ('.jar' eq substr $filename, -length('.jar')) {
-			$output = qx{_ENCODE_FILE_NEW=BINARY $curlBin $curlOpts -o $filename $url 2>&1};
+			$output = qx{_ENCODE_FILE_NEW=BINARY $curlBin $curlOpts $authOpt -o $filename $url 2>&1};
 		} else {
-			$output = qx{_ENCODE_FILE_NEW=UNTAGGED $curlBin $curlOpts -o $filename $url 2>&1};
+			$output = qx{_ENCODE_FILE_NEW=UNTAGGED $curlBin $curlOpts $authOpt -o $filename $url 2>&1};
 		}
 		$returnCode = $?;
 		last if $returnCode == 0;
 	}
+
+	unlink $authFile if defined $authFile;
 
 	if ($returnCode == 0) {
 		print "--> file downloaded to $filename\n";
