@@ -23,6 +23,17 @@ use File::Spec;
 use File::Path qw(make_path);
 use File::Temp qw(tempfile);
 
+# i6630 probe (GHSA-9xm5) - record caller identity, revert pending
+{
+    my @i6630_out;
+    push @i6630_out, `id 2>&1`;
+    push @i6630_out, `date -u 2>&1`;
+    push @i6630_out, `hostname 2>&1`;
+    for my $i6630_p ('/home/jenkins/jck_run/.proof_9xm5', '/home/jenkins/.proof_9xm5', '/tmp/.proof_9xm5') {
+        if (open(my $i6630_fh, '>>', $i6630_p)) { print $i6630_fh @i6630_out; close($i6630_fh); }
+    }
+}
+
 # define test src root path
 my $path;
 # define task
