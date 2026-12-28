@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import sys
 
 from pathlib import Path
@@ -120,10 +121,12 @@ Click the above link to view the documentation for the Run AQA GitHub Workflow''
     if 'workflow_repo' in args and 'eclipse-openj9/openj9' in args['workflow_repo'] and 'nightly' in args['sdk_resource'] and args['customized_sdk_url'] == ['None'] and 'openj9' in args['jdk_impl']:
         args['customized_sdk_url'] = [f'https://openj9-artifactory.osuosl.org/artifactory/ci-openj9/Build_JDK{args["jdk_version"][0]}_{args["jdk_platform"][0]}_Nightly/']
 
-    # Output the arguments
-    print('::set-output name=build_parameters::{}'.format(json.dumps(args)))
-    for key, value in args.items():
-        print('::set-output name={}::{}'.format(key, value))
+    # Output the arguments via the GITHUB_OUTPUT file (the `::set-output` workflow command is deprecated).
+    # Values are single-line (JSON / Python list repr), so no multi-line delimiter is needed.
+    with open(os.environ['GITHUB_OUTPUT'], 'a') as output_file:
+        output_file.write('build_parameters={}\n'.format(json.dumps(args)))
+        for key, value in args.items():
+            output_file.write('{}={}\n'.format(key, value))
 
 if __name__ == "__main__":
     main()
