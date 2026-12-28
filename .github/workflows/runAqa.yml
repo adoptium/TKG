@@ -2,10 +2,20 @@ name: "PR Comment Build Action for TKG"
 on:
   issue_comment:
     types: [created]
+permissions:
+  contents: read
 jobs:
   parseComment:
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
-    if: startsWith(github.event.comment.body, 'run aqa') && github.event.issue.pull_request
+    # Only trusted users may trigger runs of PR code.
+    if: >-
+      startsWith(github.event.comment.body, 'run aqa') &&
+      github.event.issue.pull_request &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     outputs:
       workflow_url: ${{ steps.workflow_run_info.outputs.url }}
       workflow_id: ${{ steps.workflow_run_info.outputs.id }}
@@ -14,14 +24,15 @@ jobs:
     steps:
     - name: Get workflow run info
       run: |
-        echo ::set-output name=url::$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID
-        echo ::set-output name=id::$GITHUB_RUN_ID
+        echo "url=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
+        echo "id=$GITHUB_RUN_ID" >> "$GITHUB_OUTPUT"
       id: workflow_run_info
     # Checkout current (TKG) repo to access the repo-specific config file `.github/workflows/runAqaConfig.json` and the shared script `scripts/testRepo/runAqaArgParse.py`
     - name: Checkout current repo
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         path: 'main'
+        persist-credentials: false
     - name: Parse parameters
       env:
         args: ${{ github.event.comment.body }}
@@ -29,22 +40,25 @@ jobs:
       id: argparse
     - name: Output log
       if: failure()
-      # Store the contents of log.txt into an environment variable and escape characters to preserve newlines and other symbols.
+      # Store the contents of log.txt into a step output using a random delimiter so the content cannot terminate it.
       run: |
-        log=$(cat log.txt)
-        log="${log//'%'/'%25'}"
-        log="${log//$'\n'/'%0A'}"
-        log="${log//$'\r'/'%0D'}"
-        log="${log//'`'/'\`'}"
-        echo ::set-output name=log::$log
+        delimiter="EOF_$(openssl rand -hex 16)"
+        {
+          echo "log<<${delimiter}"
+          cat log.txt
+          echo
+          echo "${delimiter}"
+        } >> "$GITHUB_OUTPUT"
       id: output_log
     - name: Create error comment
       if: failure()
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        LOG_CONTENT: ${{ steps.output_log.outputs.log }}
       with:
         github-token: ${{secrets.GITHUB_TOKEN}}
         script: |
-          const log_content = `${{ steps.output_log.outputs.log }}`;
+          const log_content = process.env.LOG_CONTENT;
           const comment_body = [
             `@${{ github.actor }}`,
             '```',
@@ -60,26 +74,40 @@ jobs:
           })
     - name: Failure report
       if: failure()
-      run: echo ::set-output name=failed::true
+      run: echo "failed=true" >> "$GITHUB_OUTPUT"
       id: failure_report
     - name: Create success comment
       uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      # Parsed outputs derive from the untrusted comment; pass them via env rather than expanding them into the script.
+      env:
+        SDK_RESOURCE: ${{ steps.argparse.outputs.sdk_resource }}
+        BUILD_REPO: ${{ steps.argparse.outputs.build_repo }}
+        CUSTOMIZED_SDK_URL: ${{ steps.argparse.outputs.customized_sdk_url }}
+        ARCHIVE_EXTENSION: ${{ steps.argparse.outputs.archive_extension }}
+        BUILD_LIST: ${{ steps.argparse.outputs.build_list }}
+        TARGET: ${{ steps.argparse.outputs.target }}
+        PLATFORM: ${{ steps.argparse.outputs.platform }}
+        JDK_VERSION: ${{ steps.argparse.outputs.jdk_version }}
+        JDK_IMPL: ${{ steps.argparse.outputs.jdk_impl }}
+        OPENJDK_TESTREPO: ${{ steps.argparse.outputs.openjdk_testrepo }}
+        OPENJ9_REPO: ${{ steps.argparse.outputs.openj9_repo }}
       with:
         github-token: ${{secrets.GITHUB_TOKEN}}
         script: |
-          comment_body = `
+          const env = process.env;
+          const comment_body = `
           @${{ github.actor }} Build(s) started with the following parameters:
-          - sdk_resource: ${{ steps.argparse.outputs.sdk_resource }}
-          - build_repo: ${{ steps.argparse.outputs.build_repo }}
-          - customized_sdk_url: ${{ steps.argparse.outputs.customized_sdk_url }}
-          - archive_extension: ${{ steps.argparse.outputs.archive_extension }}
-          - build_list: ${{ steps.argparse.outputs.build_list }}
-          - target: ${{ steps.argparse.outputs.target }}
-          - platform: ${{ steps.argparse.outputs.platform }}
-          - jdk_version: ${{ steps.argparse.outputs.jdk_version }}
-          - jdk_impl: ${{ steps.argparse.outputs.jdk_impl }}
-          - openjdk_testrepo: ${{ steps.argparse.outputs.openjdk_testrepo }}
-          - openj9_repo: ${{ steps.argparse.outputs.openj9_repo }}
+          - sdk_resource: ${env.SDK_RESOURCE}
+          - build_repo: ${env.BUILD_REPO}
+          - customized_sdk_url: ${env.CUSTOMIZED_SDK_URL}
+          - archive_extension: ${env.ARCHIVE_EXTENSION}
+          - build_list: ${env.BUILD_LIST}
+          - target: ${env.TARGET}
+          - platform: ${env.PLATFORM}
+          - jdk_version: ${env.JDK_VERSION}
+          - jdk_impl: ${env.JDK_IMPL}
+          - openjdk_testrepo: ${env.OPENJDK_TESTREPO}
+          - openj9_repo: ${env.OPENJ9_REPO}
 
           Workflow Run ID: [${{ steps.workflow_run_info.outputs.id }}](${{ steps.workflow_run_info.outputs.url }})
           `;
@@ -90,8 +118,10 @@ jobs:
             body: comment_body
           })
     - name: Echo all parameters
+      env:
+        BUILD_PARAMETERS: ${{ steps.argparse.outputs.build_parameters }}
       run: |
-        echo ${{ steps.argparse.outputs.build_parameters }}
+        echo "$BUILD_PARAMETERS"
 
   runBuild:
     runs-on: ${{ matrix.platform }}
@@ -100,7 +130,7 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJson(needs.parseComment.outputs.build_parameters) }}
     steps:
-    - uses: AdoptOpenJDK/install-jdk@v1
+    - uses: AdoptOpenJDK/install-jdk@2f15d3f82051aa50984186fc1184467d0d9f87d0 # v1
       if: matrix.sdk_resource == 'nightly' || matrix.sdk_resource == 'releases'
       with:
         version: ${{ matrix.jdk_version }}
@@ -114,14 +144,15 @@ jobs:
         repository: ${{ matrix.build_repo_branch.repo }}
         ref: ${{ matrix.build_repo_branch.branch }}
         path: 'openjdk-build'
-    - uses: AdoptOpenJDK/build-jdk@v1
+        persist-credentials: false
+    - uses: AdoptOpenJDK/build-jdk@2f4b8fc221a368382953dadd191d60da48a67063 # v1
       if: matrix.sdk_resource == 'build-jdk'
       id: buildJDK
       with:
         javaToBuild: jdk${{ matrix.jdk_version }}u
         impl: ${{ matrix.jdk_impl }}
         usePRRef: true # usePRRef=true will cause build-jdk to use the existing openjdk-build/ directory > See https://github.com/AdoptOpenJDK/build-jdk/issues/24#issuecomment-816322945
-    - uses: AdoptOpenJDK/install-jdk@v1
+    - uses: AdoptOpenJDK/install-jdk@2f15d3f82051aa50984186fc1184467d0d9f87d0 # v1
       if: matrix.sdk_resource == 'customized'
       with:
         version: ${{ matrix.jdk_version }}
@@ -147,7 +178,7 @@ jobs:
             core.setFailed(`Request failed with error ${err}`)
           }
     - name: AQA with install-jdk
-      uses: adoptium/run-aqa@v2
+      uses: adoptium/run-aqa@6bacb4e732ad546eda1b09665b9067cdc87651f4 # v2
       if: matrix.sdk_resource != 'build-jdk'
       with:
          build_list: ${{ matrix.build_list }}
@@ -158,7 +189,7 @@ jobs:
          openj9_repo: ${{ matrix.openj9_repo }}
          tkg_Repo: '${{ fromJSON(steps.get-pr.outputs.result).head.repo.full_name }}:${{ fromJSON(steps.get-pr.outputs.result).head.ref }}'
     - name: AQA with build-jdk
-      uses: adoptium/run-aqa@v2
+      uses: adoptium/run-aqa@6bacb4e732ad546eda1b09665b9067cdc87651f4 # v2
       if: matrix.sdk_resource == 'build-jdk'
       env:
         TEST_JDK_HOME: ${{ steps.buildJDK.outputs.BuildJDKDir }}
@@ -176,6 +207,9 @@ jobs:
         path: ./**/output_*/
 
   reportFailure:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [parseComment, runBuild]
     if: failure() && !needs.parseComment.outputs.failed
@@ -197,6 +231,9 @@ jobs:
           })
 
   reportCancelled:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [parseComment, runBuild]
     if: cancelled()
@@ -218,6 +255,9 @@ jobs:
           })
 
   reportSuccess:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [parseComment, runBuild]
     if: success()

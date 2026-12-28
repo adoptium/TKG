@@ -3,21 +3,25 @@ on:
   issue_comment:
     types: [created]
 permissions:
-    contents: write
-    issues: write
-    pull-requests: write
+    contents: read
 jobs:
   testTKG:
+    # This job checks out and runs PR code, so it gets read-only contents access.
     permissions:
-        contents: write
+        contents: read
         issues: write
         pull-requests: write
     runs-on: ubuntu-latest
-    if: startsWith(github.event.comment.body, 'run tkg-test')
+    # Only trusted users may trigger runs of PR code.
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, 'run tkg-test') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/pull/${{ github.event.issue.number }}/head
+          persist-credentials: false
 
       - name: Set up JDK
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
@@ -40,21 +44,21 @@ jobs:
               body: comment_body
             })
 
-      - name: parse options
-        env:
-          COMMENT_BODY: ${{ github.event.comment.body }}
-        run: |
-          echo "TKG_TEST_OPTIONS=`echo '${{ env.COMMENT_BODY }}' | sed 's/.*run tkg-test\(.*\)/\1/'`" >> $GITHUB_ENV
-
       - name: run script
         env:
           TEST_JDK_HOME: ${{ env.JAVA_HOME }}
-          TEST_OPTIONS: ${{ env.TKG_TEST_OPTIONS }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
         run: |
+          # Parse options from the first line of the comment only; the comment is untrusted input
+          # and must never be expanded inline in the script or written to GITHUB_ENV.
+          TEST_OPTIONS=$(printf '%s\n' "$COMMENT_BODY" | head -n 1 | sed 's/.*run tkg-test\(.*\)/\1/')
           cd scripts/testTKG
           python testRunner.py $TEST_OPTIONS
 
   reportFailure:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [testTKG]
     if: failure()
@@ -75,6 +79,9 @@ jobs:
           })
 
   reportCancel:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [testTKG]
     if: cancelled()
@@ -95,6 +102,9 @@ jobs:
           })
 
   reportSuccess:
+    permissions:
+      issues: write
+      pull-requests: write
     runs-on: ubuntu-latest
     needs: [testTKG]
     if: success()
