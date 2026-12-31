@@ -5,12 +5,35 @@ on:
 permissions:
     contents: read
 jobs:
+  reportStart:
+    permissions:
+      issues: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.issue.pull_request &&
+      startsWith(github.event.comment.body, 'run tkg-test') &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    steps:
+      - name: Create success comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          github-token: ${{secrets.GITHUB_TOKEN}}
+          script: |
+            comment_body = `
+            @${{ github.actor }} TKG test build started, workflow Run ID: [${{ GITHUB.RUN_ID }}](${{ GITHUB.SERVER_URL }}/${{ GITHUB.REPOSITORY }}/actions/runs/${{ GITHUB.RUN_ID }})
+            `;
+            github.rest.issues.createComment({
+              issue_number: context.issue.number,
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              body: comment_body
+            })
+
   testTKG:
-    # This job checks out and runs PR code, so it gets read-only contents access.
+    # This job checks out and runs PR code, so it only gets read-only contents access.
     permissions:
         contents: read
-        issues: write
-        pull-requests: write
     runs-on: ubuntu-latest
     # Only trusted users may trigger runs of PR code.
     if: >-
@@ -29,21 +52,6 @@ jobs:
           distribution: 'temurin'
           java-version: 11
 
-      - name: Create success comment
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        with:
-          github-token: ${{secrets.GITHUB_TOKEN}}
-          script: |
-            comment_body = `
-            @${{ github.actor }} TKG test build started, workflow Run ID: [${{ GITHUB.RUN_ID }}](${{ GITHUB.SERVER_URL }}/${{ GITHUB.REPOSITORY }}/actions/runs/${{ GITHUB.RUN_ID }})
-            `;
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: comment_body
-            })
-
       - name: run script
         env:
           TEST_JDK_HOME: ${{ env.JAVA_HOME }}
@@ -52,8 +60,15 @@ jobs:
           # Parse options from the first line of the comment only; the comment is untrusted input
           # and must never be expanded inline in the script or written to GITHUB_ENV.
           TEST_OPTIONS=$(printf '%s\n' "$COMMENT_BODY" | head -n 1 | sed 's/.*run tkg-test\(.*\)/\1/')
+          # Only allow plain option/test-name characters, and split into arguments without globbing
+          if ! [[ "$TEST_OPTIONS" =~ ^[A-Za-z0-9_\ ./,=:-]*$ ]]; then
+            echo "Error: unsupported characters in test options"
+            exit 1
+          fi
+          set -f
+          read -r -a OPTS <<< "$TEST_OPTIONS"
           cd scripts/testTKG
-          python testRunner.py $TEST_OPTIONS
+          python testRunner.py "${OPTS[@]}"
 
   reportFailure:
     permissions:
